@@ -304,3 +304,14 @@ def test_d9_readiness_reports_data_01_unavailable(monkeypatch):
     assert res_ready.status_code == 200
     assert res_ready.json()["status"] == "ready"
 
+
+def test_d13_vessel_capabilities_explicit_status(monkeypatch):
+    monkeypatch.delenv("NICAI_VESSEL_FEED_URL", raising=False)
+    res = client.get("/v1/nicai/vessels/capabilities")
+    assert res.status_code == 200
+    caps = res.json()["capabilities"]
+    assert caps["classification"]["status"] == "AVAILABLE"
+    assert caps["identity_registry"]["status"] == "STUB_ONLY"
+    assert caps["lineage_fleet_history"]["status"] == "STUB_ONLY"
+    assert caps["live_movement"]["status"] == "UNAVAILABLE"
+

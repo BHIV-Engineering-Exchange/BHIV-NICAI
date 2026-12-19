@@ -259,6 +259,41 @@ def ready_v1():
     return get_readiness_status()
 
 
+@v1_router.get("/vessels/capabilities")
+def vessel_capabilities_v1():
+    """
+    Explicitly declares the status of all four vessel capabilities (D13).
+    Never claims live vessel movement without an authorised functioning feed.
+    """
+    vessel_feed = os.getenv("NICAI_VESSEL_FEED_URL", "").strip()
+    return {
+        "api_version": "v1",
+        "service": "NICAI Intelligence Engine",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "capabilities": {
+            "classification": {
+                "status": "AVAILABLE",
+                "endpoint": "POST /v1/nicai/classify",
+                "limitations": "Acoustic classification only; does not establish live vessel movement.",
+            },
+            "identity_registry": {
+                "status": "STUB_ONLY",
+                "module": "maritime_registry_adapter.py",
+                "limitations": "Payload wrapper stub only; no live Maritime Knowledge Registry connection.",
+            },
+            "lineage_fleet_history": {
+                "status": "STUB_ONLY",
+                "modules": ["vessel_lineage_adapter.py", "fleet_history_adapter.py"],
+                "limitations": "Payload wrapper stubs only; no live lineage/history persistence.",
+            },
+            "live_movement": {
+                "status": "AVAILABLE" if vessel_feed else "UNAVAILABLE",
+                "limitations": "None declared." if vessel_feed else "DATA-01 pending: no authorised live vessel movement feed configured.",
+            },
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Versioned Endpoints
 # ---------------------------------------------------------------------------
