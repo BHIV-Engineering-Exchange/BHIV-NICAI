@@ -2,44 +2,21 @@ import { useState, useEffect } from "react";
 
 // ── API Config Defaults ──────────────────────────────────────────────────────
 
-const DEFAULT_SAMACHAR = import.meta.env.VITE_SAMACHAR_API;
-const DEFAULT_MITRA = import.meta.env.VITE_MITRA_API;
+const DEFAULT_NICAI_API = import.meta.env.VITE_NICAI_API_URL || import.meta.env.VITE_SAMACHAR_API || "http://127.0.0.1:8000";
+const DEFAULT_SAMACHAR = DEFAULT_NICAI_API;
+const DEFAULT_MITRA = import.meta.env.VITE_MITRA_API || DEFAULT_NICAI_API;
 
 const MARITIME_SCENARIO =
   "Multiple reports indicate a vessel operating in restricted waters near a coastal zone. Movement pattern suggests loitering behavior with intermittent communication signals. No authorized activity recorded for this region.";
 const ENVIRONMENTAL_SCENARIO =
   "Recent field reports indicate abnormal changes in water quality levels across multiple monitoring points. Possible contamination event suspected with inconsistent readings from different sources.";
 
-// ── Mock Data ────────────────────────────────────────────────────────────────
+// ── Live-Only State (D12: No hardcoded May 2025 mock data) ───────────────────
 
-const SIGNALS = [
-  { id: "SIG-20250519-124", type: "AQI", location: "Mumbai", risk: "HIGH", anomaly: "AQI_SPIKE", time: "12:44 PM", details: "Air Quality Index exceeded safe threshold by 340%. PM2.5 levels at 487 µg/m³. Source: IoT sensor grid cluster MH-W-07." },
-  { id: "SIG-20250519-123", type: "Temperature", location: "Delhi", risk: "MEDIUM", anomaly: "TEMP_RISE", time: "12:43 PM", details: "Temperature anomaly of +4.2°C above seasonal baseline detected across 3 monitoring stations. Gradual increase over 48h." },
-  { id: "SIG-20250519-122", type: "Weather", location: "Pune", risk: "HIGH", anomaly: "HEAVY_RAIN", time: "12:42 PM", details: "Rainfall intensity at 92mm/hr exceeding 50-year return period threshold. Flash flood advisory issued for downstream areas." },
-  { id: "SIG-20250519-121", type: "AQI", location: "Bangalore", risk: "LOW", anomaly: "NORMAL", time: "12:41 PM", details: "All air quality parameters within normal range. AQI at 42 (Good). Routine monitoring continues." },
-  { id: "SIG-20250519-120", type: "Temperature", location: "Hyderabad", risk: "MEDIUM", anomaly: "TEMP_RISE", time: "12:40 PM", details: "Surface temperature anomaly detected. Urban heat island effect amplifying readings by +2.8°C in central zones." },
-];
-
-const PATTERNS = [
-  { id: "PATTERN-20250519-07", type: "REPEATED_ANOMALY", risk: "HIGH", zones: "Mumbai, Thane", count: 5 },
-  { id: "PATTERN-20250519-06", type: "CORRELATED_SPIKE", risk: "MEDIUM", zones: "Delhi, Noida", count: 3 },
-  { id: "PATTERN-20250519-05", type: "GRADUAL_INCREASE", risk: "LOW", zones: "Pune", count: 2 },
-];
-
-const ACTIONS = [
-  { traceId: "T20250519-000124", action: "eligible_for_escalation", target: "authority", time: "12:44 PM" },
-  { traceId: "T20250519-000123", action: "requires_review", target: "operator", time: "12:43 PM" },
-  { traceId: "T20250519-000122", action: "monitor", target: "system", time: "12:42 PM" },
-  { traceId: "T20250519-000121", action: "eligible_for_escalation", target: "authority", time: "12:41 PM" },
-  { traceId: "T20250519-000120", action: "requires_review", target: "operator", time: "12:40 PM" },
-];
-
-const TREND = {
-  labels: ["May 13", "May 14", "May 15", "May 16", "May 17", "May 18", "May 19"],
-  high: [22, 25, 30, 22, 15, 20, 18],
-  medium: [38, 42, 48, 55, 62, 45, 37],
-  low: [58, 65, 72, 78, 85, 68, 69],
-};
+const SIGNALS = [];
+const PATTERNS = [];
+const ACTIONS = [];
+const TREND = { labels: [], high: [], medium: [], low: [] };
 
 const NAV_ITEMS = [
   { key: "overview", label: "Overview", icon: "◉" },
@@ -113,7 +90,7 @@ function DonutChart() {
         </div>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        {[{ label: "High Risk", val: `18 (${high}%)`, color: "#ef4444" }, { label: "Medium Risk", val: `37 (${med}%)`, color: "#f59e0b" }, { label: "Low Risk", val: `69 (${low}%)`, color: "#22c55e" }].map((r) => (
+        {[{ label: "High Risk", val: "0 (0%)", color: "#ef4444" }, { label: "Medium Risk", val: "0 (0%)", color: "#f59e0b" }, { label: "Low Risk", val: "0 (0%)", color: "#22c55e" }].map((r) => (
           <div key={r.label} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>
             <div style={{ width: 10, height: 10, borderRadius: 2, background: r.color, flexShrink: 0 }} />
             <span style={{ color: "#94a3b8", minWidth: 90 }}>{r.label}</span>
@@ -126,6 +103,13 @@ function DonutChart() {
 }
 
 function TrendChart() {
+  if (!TREND.labels.length) {
+    return (
+      <div style={{ padding: "32px 16px", textAlign: "center", color: "#94a3b8", fontSize: 13 }}>
+        No live 7-day trend data available (awaiting authorised DATA-01 ingestion).
+      </div>
+    );
+  }
   const W = 440, H = 220, PL = 38, PR = 10, PT = 10, PB = 40;
   const plotW = W - PL - PR, plotH = H - PT - PB;
   const toX = (i) => PL + (i / 6) * plotW;
@@ -190,10 +174,43 @@ export default function App() {
 
   const [healthStatus, setHealthStatus] = useState({ samachar: null, mitra: null });
   const [checkingHealth, setCheckingHealth] = useState(false);
+  const [backendHealth, setBackendHealth] = useState({ status: "CHECKING", version: "—", timestamp: null });
+  const [readiness, setReadiness] = useState({
+    status: "checking",
+    dependencies: { data_01_weather: "UNAVAILABLE", data_01_vessel_movement: "UNAVAILABLE", datasets_registry: "UNAVAILABLE" },
+    limitations: ["Checking NICAI backend readiness..."],
+  });
 
   const [logs, setLogs] = useState(() => [{ time: new Date(), msg: "System initialized", type: "system" }]);
 
+  async function fetchBackendStatus() {
+    try {
+      const [hRes, rRes] = await Promise.all([
+        fetch(`${DEFAULT_NICAI_API}/health`, { signal: AbortSignal.timeout(5000) }),
+        fetch(`${DEFAULT_NICAI_API}/v1/nicai/ready`, { signal: AbortSignal.timeout(5000) }),
+      ]);
+      if (hRes.ok) {
+        const hData = await hRes.json();
+        setBackendHealth({ status: hData.status || "healthy", version: hData.version || "1.0.0", timestamp: hData.timestamp || null });
+      } else {
+        setBackendHealth({ status: "offline", version: "—", timestamp: null });
+      }
+      const rData = await rRes.json().catch(() => null);
+      if (rData && rData.dependencies) {
+        setReadiness(rData);
+      }
+    } catch {
+      setBackendHealth({ status: "offline", version: "—", timestamp: null });
+      setReadiness({
+        status: "offline",
+        dependencies: { data_01_weather: "UNAVAILABLE", data_01_vessel_movement: "UNAVAILABLE", datasets_registry: "UNAVAILABLE" },
+        limitations: ["NICAI backend unreachable at " + DEFAULT_NICAI_API],
+      });
+    }
+  }
+
   useEffect(() => {
+    fetchBackendStatus();
     const t = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(t);
   }, []);
@@ -209,14 +226,23 @@ export default function App() {
     addLog(`Navigated to ${NAV_ITEMS.find((n) => n.key === key)?.label}`, "nav");
     if (isMobile()) setSidebarOpen(false);
   };
-  const handleRefresh = () => { setLastRefreshed(new Date()); addLog("Data refreshed", "system"); };
-  const handleTraceSearch = () => {
-    if (!traceSearch.trim()) return;
-    const found = ACTIONS.find((a) => a.traceId.toLowerCase().includes(traceSearch.toLowerCase()));
-    if (found) { setSelectedTrace(found); addLog(`Trace searched: ${traceSearch}`, "search"); }
-    else { setSelectedTrace({ traceId: traceSearch, action: "Not found", target: "—", time: "—" }); addLog(`Trace not found: ${traceSearch}`, "search"); }
+  const handleRefresh = () => { setLastRefreshed(new Date()); fetchBackendStatus(); addLog("Refreshed live NICAI health & readiness", "system"); };
+  const handleTraceSearch = async () => {
+    const q = traceSearch.trim();
+    if (!q) return;
+    try {
+      const res = await fetch(`${DEFAULT_NICAI_API}/trace/${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(5000) });
+      const data = await res.json();
+      setSelectedTrace({ traceId: q, action: data.status || "LOOKUP", target: "NICAI Replay", time: backendHealth.timestamp || "—" });
+      addLog(`Trace queried: ${q}`, "search");
+    } catch {
+      setSelectedTrace({ traceId: q, action: "Backend offline", target: "—", time: "—" });
+      addLog(`Trace query failed: ${q}`, "error");
+    }
   };
-  const handleViewFullTrace = () => { const r = ACTIONS[0]; setSelectedTrace(r); addLog(`Viewed trace: ${r.traceId}`, "search"); };
+  const handleViewFullTrace = () => {
+    setSelectedTrace({ traceId: "None", action: "Enter a trace_id above to query GET /trace/{trace_id}", target: "NICAI Replay", time: "—" });
+  };
 
   async function handleProcess() {
     if (!pipelineInput.trim()) { setSamacharError("Error processing request"); setSamacharResult(null); setMitraResult(null); setMitraError(null); setPipelineStep("idle"); return; }
@@ -245,11 +271,11 @@ export default function App() {
   }
 
   const stats = [
-    { title: "TOTAL SIGNALS", value: "124", change: "↑ 18% from yesterday", color: "#3b82f6", icon: "signals" },
-    { title: "HIGH RISK", value: "18", change: "↑ 12% from yesterday", color: "#ef4444", icon: "highRisk" },
-    { title: "MEDIUM RISK", value: "37", change: "↑ 5% from yesterday", color: "#f59e0b", icon: "medRisk" },
-    { title: "LOW RISK", value: "69", change: "↓ 8% from yesterday", color: "#22c55e", icon: "lowRisk" },
-    { title: "ACTIVE PATTERNS", value: "7", change: "↑ 2 from yesterday", color: "#3b82f6", icon: "patterns" },
+    { title: "API HEALTH", value: backendHealth.status.toUpperCase(), change: `Version ${backendHealth.version}`, color: backendHealth.status === "healthy" ? "#22c55e" : "#ef4444", icon: "lowRisk" },
+    { title: "READINESS", value: (readiness.status || "not_ready").toUpperCase(), change: "GET /v1/nicai/ready", color: readiness.status === "ready" ? "#22c55e" : "#f59e0b", icon: "medRisk" },
+    { title: "DATA-01 WEATHER", value: readiness.dependencies?.data_01_weather || "UNAVAILABLE", change: "Authorised MasterDB source", color: readiness.dependencies?.data_01_weather === "AVAILABLE" ? "#22c55e" : "#ef4444", icon: "highRisk" },
+    { title: "VESSEL MOVEMENT", value: readiness.dependencies?.data_01_vessel_movement || "UNAVAILABLE", change: "Live feed required", color: readiness.dependencies?.data_01_vessel_movement === "AVAILABLE" ? "#22c55e" : "#f59e0b", icon: "patterns" },
+    { title: "LIVE SIGNALS", value: String(SIGNALS.length), change: "No synthetic mock data", color: "#3b82f6", icon: "signals" },
   ];
 
   const collapsed = !sidebarOpen && !isMobile();
@@ -284,9 +310,9 @@ export default function App() {
             <input style={S.traceInput} placeholder="Enter Trace ID..." value={traceSearch} onChange={(e) => setTraceSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleTraceSearch()} />
             <button style={S.traceSearchBtn} onClick={handleTraceSearch}>⌕</button>
           </div>
-          <div style={{ fontSize: 11, color: "#64748b", marginBottom: 4 }}>Recent Trace ID</div>
-          <div style={{ fontSize: 13, color: "#38bdf8", fontFamily: "'JetBrains Mono', monospace", marginBottom: 10 }}>T20250519-000124</div>
-          <button style={S.viewTraceBtn} onClick={handleViewFullTrace}>View Full Trace</button>
+          <div style={{ fontSize: 11, color: "#64748b", marginBottom: 4 }}>Backend Target</div>
+          <div style={{ fontSize: 12, color: "#38bdf8", fontFamily: "'JetBrains Mono', monospace", marginBottom: 10, wordBreak: "break-all" }}>{DEFAULT_NICAI_API}</div>
+          <button style={S.viewTraceBtn} onClick={handleViewFullTrace}>Trace Help</button>
         </div>
       </aside>
 
@@ -297,12 +323,12 @@ export default function App() {
             <button onClick={() => setSidebarOpen((p) => !p)} style={{ fontSize: 22, color: "#94a3b8", cursor: "pointer", background: "none", border: "none", padding: 4, lineHeight: 1 }} title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}>☰</button>
             <div>
               <div style={{ fontSize: 18, fontWeight: 700, color: "#f1f5f9" }}>NICAI Dashboard</div>
-              <div className="hide-mobile" style={{ fontSize: 12, color: "#64748b" }}>Real-time Intelligence Overview</div>
+              <div className="hide-mobile" style={{ fontSize: 12, color: "#64748b" }}>NICAI Operational Overview — Live Readiness & Explicit Limitations</div>
             </div>
           </div>
           <div className="header-right" style={{ display: "flex", alignItems: "center", gap: 20, flexWrap: "wrap" }}>
             <div className="hide-mobile" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "#94a3b8" }}>
-              System Status:<span style={S.statusBadge}>OPERATIONAL</span>
+              System Status:<span style={{ ...S.statusBadge, background: readiness.status === "ready" ? "#16a34a" : readiness.status === "not_ready" ? "#d97706" : "#dc2626" }}>{readiness.status === "ready" ? "READY" : readiness.status === "not_ready" ? "NOT READY (DATA-01 PENDING)" : "OFFLINE"}</span>
             </div>
             <span className="hide-mobile" style={{ fontSize: 13, color: "#94a3b8" }}>🕐 {timeStr}</span>
             <span className="hide-mobile" style={{ fontSize: 13, color: "#94a3b8" }}>📅 {dateStr}</span>
