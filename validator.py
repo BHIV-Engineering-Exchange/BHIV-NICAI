@@ -1,3 +1,6 @@
+from datetime import datetime
+import uuid
+
 from schemas import required_fields
 from dataset_registry import get_dataset
 from utils import validate_output_schema
@@ -11,15 +14,58 @@ except ImportError:
     def emit_telemetry(a, b): pass
 
 
+def _new_trace_id(signal=None):
+    if isinstance(signal, dict):
+        existing = signal.get("trace_id")
+        if isinstance(existing, str) and existing.strip():
+            return existing.strip()
+    return f"TRACE_{uuid.uuid4().hex[:12]}"
+
+
+def _is_valid_number(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _is_valid_timestamp(ts_val):
+    if not isinstance(ts_val, str) or not ts_val.strip():
+        return False
+    try:
+        datetime.fromisoformat(ts_val.strip().replace("Z", "+00:00"))
+        return True
+    except ValueError:
+        return False
+
+
 # -------------------------------
-# SAFE FLAG FORMAT (NO HARD REJECT)
+# SAFE FLAG / REJECT FORMATTERS
 # -------------------------------
 def build_flag(reason, trace_id=None, signal=None):
+    resolved_trace = trace_id or _new_trace_id(signal)
     result = {
         "signal_id": signal.get("signal_id") if isinstance(signal, dict) else None,
-        "status": "FLAG",  # ✅ ALWAYS FLAG (NO REJECT)
+        "status": "FLAG",
         "confidence_score": 0.5,
-        "trace_id": trace_id or "TRACE_UNKNOWN",
+        "trace_id": resolved_trace,
+        "reason": str(reason)
+    }
+
+    try:
+        validate_output_schema(result)
+        emit_bucket_artifact(result)
+        emit_telemetry(signal, result)
+    except:
+        pass
+
+    return result
+
+
+def build_reject(reason, trace_id=None, signal=None):
+    resolved_trace = trace_id or _new_trace_id(signal)
+    result = {
+        "signal_id": signal.get("signal_id") if isinstance(signal, dict) else None,
+        "status": "REJECT",
+        "confidence_score": 0.0,
+        "trace_id": resolved_trace,
         "reason": str(reason)
     }
 
@@ -40,22 +86,29 @@ def validate_signal(signal):
 
     try:
         if not isinstance(signal, dict):
-            return build_flag("Invalid signal format")
+            return build_reject("Invalid signal format")
 
-        # ✅ USE EXISTING TRACE ID (DO NOT GENERATE NEW)
-        signal_id = signal.get("signal_id", "UNKNOWN")
-
-        trace_id = signal.get("trace_id")
-
-        if not trace_id:
-            trace_id = f"TRACE_{signal_id}"
+        trace_id = _new_trace_id(signal)
 
         # -------------------------------
         # REQUIRED FIELDS CHECK
         # -------------------------------
         for field in required_fields:
             if field not in signal or signal.get(field) in [None, ""]:
-                return build_flag(f"Missing field: {field}", trace_id, signal)
+                return build_reject(f"Missing field: {field}", trace_id, signal)
+
+        # -------------------------------
+        # WGS84 COORDINATE & TIMESTAMP CHECK (D4)
+        # -------------------------------
+        lat = signal.get("latitude")
+        lon = signal.get("longitude")
+        if not _is_valid_number(lat) or not (-90.0 <= float(lat) <= 90.0):
+            return build_reject("Invalid latitude: must be between -90 and 90", trace_id, signal)
+        if not _is_valid_number(lon) or not (-180.0 <= float(lon) <= 180.0):
+            return build_reject("Invalid longitude: must be between -180 and 180", trace_id, signal)
+
+        if not _is_valid_timestamp(signal.get("timestamp")):
+            return build_reject("Invalid timestamp: expected ISO-8601 format", trace_id, signal)
 
         # -------------------------------
         # DATASET CHECK
@@ -63,7 +116,7 @@ def validate_signal(signal):
         dataset_id = signal.get("dataset_id")
 
         if not isinstance(dataset_id, (str, int)):
-            return build_flag("Invalid dataset_id type", trace_id, signal)
+            return build_reject("Invalid dataset_id type", trace_id, signal)
 
         dataset = get_dataset(dataset_id)
 
@@ -94,8 +147,8 @@ def validate_signal(signal):
         value = signal.get("value")
         feature = str(signal.get("feature_type", "")).lower()
 
-        if not isinstance(value, (int, float)):
-            return build_flag("Invalid value type", trace_id, signal)
+        if not _is_valid_number(value):
+            return build_reject("Invalid value type", trace_id, signal)
 
         # -------------------------------
         # RULE LOGIC

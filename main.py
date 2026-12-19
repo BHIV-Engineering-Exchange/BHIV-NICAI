@@ -18,8 +18,11 @@ from samachar_input_adapter import load_data, convert_to_signals
 from sanskar_engine import analyze_signal, analyze_patterns
 from error_handler import error_response
 from fastapi.middleware.cors import CORSMiddleware
+from v1_routes import get_readiness_status, v1_router
 
 app = FastAPI()
+
+app.include_router(v1_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -93,6 +96,14 @@ def health():
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
+
+@app.get("/ready")
+def ready():
+    """
+    Readiness endpoint reporting dependency & DATA-01 availability separately from /health.
+    """
+    return get_readiness_status()
+
 # -----------------------------
 # REPLAY TRACE VERIFICATION
 # -----------------------------
@@ -139,6 +150,7 @@ def evaluate(signals: list = Body(...)):
                 continue
 
             trace_id = validation.get("trace_id")
+            signal["trace_id"] = trace_id
 
             # ---------------- FIX: DEFINE ANALYSIS ----------------
             try:
