@@ -372,7 +372,7 @@ def evaluate_weather_v1(
         freshness_minutes=freshness["freshness_minutes"],
         is_stale=freshness["is_stale"],
         coverage=req.coverage,
-        confidence=intelligence.get("risk_level", "LOW"),
+        confidence=intelligence.get("confidence", 0.0),
         limitations=req.limitations,
     )
 
