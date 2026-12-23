@@ -27,6 +27,32 @@ v1_router = APIRouter(prefix="/v1/nicai", tags=["nicai-v1"])
 
 DEFAULT_STALE_MINUTES = int(os.getenv("NICAI_STALE_THRESHOLD_MINUTES", "60"))
 
+DEFAULT_AUTHORISED_WEATHER_SOURCES = frozenset({
+    "open-meteo",
+    "src-open-meteo-current-weather",
+    "masterdb-open-meteo",
+})
+DEFAULT_AUTHORISED_CLASSIFY_SOURCES = frozenset({
+    "svacs",
+})
+
+
+def _get_authorised_sources(capability: str) -> frozenset[str]:
+    base = (
+        DEFAULT_AUTHORISED_WEATHER_SOURCES
+        if capability == "weather"
+        else DEFAULT_AUTHORISED_CLASSIFY_SOURCES
+    )
+    extra_raw = os.getenv("NICAI_AUTHORISED_SOURCES", "")
+    extra = {item.strip().lower() for item in extra_raw.split(",") if item.strip()}
+    return base | extra
+
+
+def _is_authorised_source(source: Optional[str], capability: str) -> bool:
+    if not source or not source.strip():
+        return False
+    return source.strip().lower() in _get_authorised_sources(capability)
+
 
 # ---------------------------------------------------------------------------
 # Request Schemas
@@ -339,6 +365,32 @@ def evaluate_weather_v1(
             },
         )
 
+    if not _is_authorised_source(req.source, "weather"):
+        provenance = _build_provenance(
+            source=req.source.strip(),
+            permission_licence=req.permission_licence,
+            retrieval_time=retrieval_time,
+            observation_time=req.observation_time,
+            forecast_time=req.forecast_time,
+            freshness_minutes=None,
+            is_stale=True,
+            coverage=req.coverage,
+            confidence="UNAVAILABLE",
+            limitations=req.limitations or f"Source '{req.source.strip()}' is not in the authorised NICAI source register.",
+        )
+        return _error_json(
+            403,
+            "UNAUTHORISED_SOURCE",
+            f"Source '{req.source.strip()}' is not registered in the authorised NICAI source register.",
+            trace_id,
+            extra={
+                "geographic_id": req.geographic_id.strip(),
+                "capability": "weather",
+                "availability_state": "UNAVAILABLE",
+                "provenance": provenance,
+            },
+        )
+
     freshness = _compute_freshness(req.observation_time, req.cadence_minutes)
     if not freshness["valid"]:
         return _error_json(400, "INVALID_OBSERVATION_TIME", freshness["reason"], trace_id)
@@ -410,6 +462,32 @@ def classify_v1(
     geo_err = _validate_geography(req.geographic_id, req.latitude, req.longitude)
     if geo_err:
         return _error_json(400, "INVALID_GEOGRAPHIC_ID", geo_err, trace_id)
+
+    if not req.source or not req.source.strip():
+        return _error_json(
+            503,
+            "UPSTREAM_SOURCE_UNAVAILABLE",
+            "Authorised classification source is unavailable.",
+            trace_id,
+            extra={
+                "geographic_id": req.geographic_id.strip(),
+                "capability": "vessel_classification",
+                "availability_state": "UNAVAILABLE",
+            },
+        )
+
+    if not _is_authorised_source(req.source, "classify"):
+        return _error_json(
+            403,
+            "UNAUTHORISED_SOURCE",
+            f"Source '{req.source.strip()}' is not registered in the authorised NICAI classification source register.",
+            trace_id,
+            extra={
+                "geographic_id": req.geographic_id.strip(),
+                "capability": "vessel_classification",
+                "availability_state": "UNAVAILABLE",
+            },
+        )
 
     if not (0.0 <= req.confidence_score <= 1.0):
         return _error_json(400, "INVALID_CONFIDENCE_SCORE", "confidence_score must be between 0.0 and 1.0.", trace_id)

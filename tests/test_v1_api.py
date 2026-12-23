@@ -55,7 +55,7 @@ def test_v1_weather_success_fresh_data():
         "feature_type": "temperature",
         "value": 31.5,
         "dataset_id": "DS_WEATHER",
-        "source": "TEST_AUTH_SOURCE",
+        "source": "Open-Meteo",
         "permission_licence": "GOV-TEST",
         "observation_time": _recent_iso(10),
         "coverage": "MMR",
@@ -71,7 +71,7 @@ def test_v1_weather_success_fresh_data():
     assert body["availability_state"] == "LIVE"
     assert body["provenance"]["is_stale"] is False
     assert body["provenance"]["freshness_minutes"] >= 0
-    assert body["provenance"]["source"] == "TEST_AUTH_SOURCE"
+    assert body["provenance"]["source"] == "Open-Meteo"
 
 
 def test_v1_weather_stale_data():
@@ -81,7 +81,7 @@ def test_v1_weather_stale_data():
         "feature_type": "temperature",
         "value": 36.0,
         "dataset_id": "DS_WEATHER",
-        "source": "TEST_AUTH_SOURCE",
+        "source": "Open-Meteo",
         "observation_time": _recent_iso(180),
         "cadence_minutes": 60,
     }
@@ -110,7 +110,7 @@ def test_v1_weather_missing_provenance_source():
 def test_v1_weather_missing_or_invalid_geographic_id():
     payload = {
         "geographic_id": "unknown",
-        "source": "TEST_AUTH_SOURCE",
+        "source": "Open-Meteo",
         "observation_time": _recent_iso(5),
         "value": 30.0,
     }
@@ -183,7 +183,7 @@ def test_v1_authentication_boundary(monkeypatch):
 
     payload = {
         "geographic_id": "MMR-THANE-CREEK-01",
-        "source": "TEST_AUTH_SOURCE",
+        "source": "Open-Meteo",
         "observation_time": _recent_iso(5),
         "value": 30.0,
     }
@@ -314,4 +314,75 @@ def test_d13_vessel_capabilities_explicit_status(monkeypatch):
     assert caps["identity_registry"]["status"] == "STUB_ONLY"
     assert caps["lineage_fleet_history"]["status"] == "STUB_ONLY"
     assert caps["live_movement"]["status"] == "UNAVAILABLE"
+
+
+def test_v1_weather_rejects_unauthorised_caller_source(monkeypatch):
+    monkeypatch.delenv("NICAI_AUTHORISED_SOURCES", raising=False)
+    for bad_source in ("arbitrary_unregistered_source", "fake_csv_source", "TEST_AUTH_SOURCE"):
+        res = client.post(
+            "/v1/nicai/weather/evaluate",
+            json={
+                "trace_id": "TRACE_UNAUTH_SRC",
+                "geographic_id": "MMR-THANE-CREEK-01",
+                "latitude": 19.15,
+                "longitude": 72.98,
+                "value": 30.0,
+                "source": bad_source,
+                "observation_time": _recent_iso(5),
+            },
+        )
+        assert res.status_code == 403
+        body = res.json()
+        assert body["error_code"] == "UNAUTHORISED_SOURCE"
+        assert body["availability_state"] == "UNAVAILABLE"
+        assert body["provenance"]["is_stale"] is True
+
+
+def test_v1_weather_accepts_registered_open_meteo_variants():
+    for src in ("Open-Meteo", "src-open-meteo-current-weather", "masterdb-open-meteo"):
+        res = client.post(
+            "/v1/nicai/weather/evaluate",
+            json={
+                "geographic_id": "MMR-THANE-CREEK-01",
+                "latitude": 19.15,
+                "longitude": 72.98,
+                "value": 31.0,
+                "source": src,
+                "observation_time": _recent_iso(5),
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["availability_state"] == "LIVE"
+
+
+def test_v1_classify_svacs_and_rejects_unauthorised_source(monkeypatch):
+    monkeypatch.delenv("NICAI_AUTHORISED_SOURCES", raising=False)
+    res_ok = client.post(
+        "/v1/nicai/classify",
+        json={
+            "geographic_id": "NW53-KOLSHET-01",
+            "vessel_type": "cargo_vessel",
+            "confidence_score": 0.9,
+            "dominant_freq_hz": 120.0,
+            "source": "SVACS",
+            "observation_time": _recent_iso(2),
+        },
+    )
+    assert res_ok.status_code == 200
+    assert res_ok.json()["availability_state"] == "LIVE"
+
+    res_bad = client.post(
+        "/v1/nicai/classify",
+        json={
+            "geographic_id": "NW53-KOLSHET-01",
+            "vessel_type": "cargo_vessel",
+            "confidence_score": 0.9,
+            "dominant_freq_hz": 120.0,
+            "source": "arbitrary_unregistered_source",
+            "observation_time": _recent_iso(2),
+        },
+    )
+    assert res_bad.status_code == 403
+    assert res_bad.json()["error_code"] == "UNAUTHORISED_SOURCE"
+    assert res_bad.json()["availability_state"] == "UNAVAILABLE"
 
