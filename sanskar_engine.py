@@ -1,3 +1,5 @@
+import uuid
+
 # OPTIONAL SAFE IMPORT
 
 try:
@@ -5,6 +7,13 @@ try:
 except ImportError:
     def emit_bucket_artifact(x):
         pass
+
+
+RISK_ANOMALY_BAND = {
+    "LOW": 0.2,
+    "MEDIUM": 0.6,
+    "HIGH": 0.9,
+}
 
 
 # -----------------------------------
@@ -67,13 +76,13 @@ def generate_explanation(value, feature_type, risk, anomaly):
 
 def analyze_signal(signal):
 
+    trace_id = (
+        signal.get("trace_id")
+        if isinstance(signal, dict) and isinstance(signal.get("trace_id"), str) and signal.get("trace_id").strip()
+        else f"TRACE_{uuid.uuid4().hex[:12]}"
+    )
+
     try:
-
-        trace_id = signal.get(
-            "trace_id",
-            f"TRACE_{signal.get('signal_id', 'UNKNOWN')}"
-        )
-
         value = float(signal.get("value", 0))
 
         feature_type = signal.get(
@@ -95,13 +104,26 @@ def analyze_signal(signal):
             anomaly
         )
 
+        # D5: Preserve raw_value separately and expose bounded 0.0-1.0 rule-band scores
+        # (never divide raw temperature/AQI readings by an arbitrary constant).
+        if str(feature_type).lower() == "acoustic" and 0.0 <= value <= 1.0:
+            confidence = round(value, 4)
+            anomaly_score = 1.0 if anomaly else round(1.0 - value, 4)
+            scoring_mode = "acoustic_probability"
+        else:
+            confidence = 0.85
+            anomaly_score = RISK_ANOMALY_BAND.get(risk, 0.2)
+            scoring_mode = "rule_band_v1"
+
         intelligence = {
             "trace_id": trace_id,
             "feature_type": feature_type,
-            "confidence": value,
+            "raw_value": value,
+            "confidence": confidence,
             "risk_level": risk,
             "anomaly_flag": anomaly,
-            "anomaly_score": value,
+            "anomaly_score": anomaly_score,
+            "scoring_mode": scoring_mode,
             "anomaly_type": feature_type,
             "recommendation_signal": risk,
             "explanation": explanation
@@ -119,10 +141,7 @@ def analyze_signal(signal):
     except Exception as e:
 
         return {
-            "trace_id": signal.get(
-                "trace_id",
-                "TRACE_UNKNOWN"
-            ),
+            "trace_id": trace_id,
             "status": "ERROR",
             "reason": str(e)
         }

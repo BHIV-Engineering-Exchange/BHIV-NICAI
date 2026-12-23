@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+frontend/dist/
+logs/
+bucket_artifacts.jsonl
+telemetry_metrics.json
+frontend/node_modules/
+ngrok.exe
