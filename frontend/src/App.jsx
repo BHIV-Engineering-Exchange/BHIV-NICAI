@@ -78,14 +78,16 @@ function InfoRow({ label, children }) {
 }
 
 function DonutChart() {
-  const high = 14.5, med = 29.8, low = 55.7;
-  const d1 = high * 3.6, d2 = (high + med) * 3.6;
+  const total = SIGNALS.length;
+  const ringBg = total === 0
+    ? "#1e293b"
+    : "conic-gradient(#ef4444 0deg 0deg, #f59e0b 0deg 0deg, #22c55e 0deg 360deg)";
   return (
     <div className="donut-wrap" style={{ display: "flex", alignItems: "center", gap: 32, justifyContent: "center", padding: "12px 0", flexWrap: "wrap" }}>
       <div style={{ position: "relative", width: 180, height: 180, flexShrink: 0 }}>
-        <div style={{ width: 180, height: 180, borderRadius: "50%", background: `conic-gradient(#ef4444 0deg ${d1}deg, #f59e0b ${d1}deg ${d2}deg, #22c55e ${d2}deg 360deg)` }} />
+        <div style={{ width: 180, height: 180, borderRadius: "50%", background: ringBg }} />
         <div style={{ position: "absolute", top: 28, left: 28, width: 124, height: 124, borderRadius: "50%", background: "#0d1424", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
-          <span style={{ fontSize: 32, fontWeight: 700, color: "#22c55e" }}>124</span>
+          <span style={{ fontSize: 32, fontWeight: 700, color: total === 0 ? "#94a3b8" : "#22c55e" }}>{total}</span>
           <span style={{ fontSize: 12, color: "#64748b" }}>Total</span>
         </div>
       </div>

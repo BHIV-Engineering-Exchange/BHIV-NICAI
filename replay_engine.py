@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime, timezone
 
 LOG_FILES = [
     "logs/ingestion_logs.json",
@@ -21,6 +22,25 @@ REQUIRED_STAGES = [
     "ACTION",
     "TTG_CONSUME"
 ]
+
+
+def record_trace_stage(filename, log_type, trace_id, sequence_id, data):
+    """Append an ordered trace stage entry to logs/<filename> for read-only replay."""
+    if not trace_id:
+        return
+    try:
+        os.makedirs("logs", exist_ok=True)
+        entry = {
+            "trace_id": str(trace_id),
+            "sequence_id": sequence_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "type": log_type,
+            "data": data,
+        }
+        with open(f"logs/{filename}", "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, default=str) + "\n")
+    except Exception as e:
+        print("TRACE LOG ERROR:", filename, str(e))
 
 
 def load_logs(filepath):
@@ -81,37 +101,29 @@ def load_logs(filepath):
         return []
     
 def find_trace_entries(trace_id):
-
     collected = []
-    print("TRACE SEARCH:", trace_id)
     for filepath in LOG_FILES:
-
         logs = load_logs(filepath)
-        print(filepath, "=>", len(logs))
         for entry in logs:
-
             entry_trace = (
-            entry.get("trace_id")
-            or entry.get("data", {}).get("trace_id")
+                entry.get("trace_id")
+                or entry.get("data", {}).get("trace_id")
             )
-
             if entry_trace == trace_id:
                 collected.append(entry)
-    #return collected
-        # ---------------------------------
-    # IMMUTABLE ORDER RECONSTRUCTION
-    # ---------------------------------
-    collected.sort(
-        key=lambda x: x.get("sequence_id", 0)
-    )
 
+    # Immutable order reconstruction by sequence_id then timestamp
+    collected.sort(
+        key=lambda x: (
+            x.get("sequence_id") if x.get("sequence_id") is not None else 999999,
+            str(x.get("timestamp", "")),
+        )
+    )
     return collected
 
 
-
-
 def verify_replay(trace_id):
-
+    """Strictly read-only trace replay verification. Never executes external actions."""
     entries = find_trace_entries(trace_id)
     sequence_ids = [
         entry.get("sequence_id")
@@ -119,33 +131,26 @@ def verify_replay(trace_id):
         if entry.get("sequence_id") is not None
     ]
 
-    ordered_correctly = (
-        sequence_ids ==
-        sorted(sequence_ids)
-    )
+    ordered_correctly = sequence_ids == sorted(sequence_ids)
+    found_stages = [entry.get("type") for entry in entries if entry.get("type")]
+    missing = [stage for stage in REQUIRED_STAGES if stage not in found_stages]
 
-    found_stages = [
-        entry.get("type")
-        for entry in entries
-    ]
-
-    missing = [
-        stage
-        for stage in REQUIRED_STAGES
-        if stage not in found_stages
-    ]
+    if not entries:
+        replay_status = "NOT_FOUND"
+    elif not missing:
+        replay_status = "COMPLETE"
+    else:
+        replay_status = "PARTIAL"
 
     return {
         "trace_id": trace_id,
+        "read_only": True,
+        "entries_count": len(entries),
         "found_stages": found_stages,
         "missing_stages": missing,
         "ordered_replay": ordered_correctly,
         "sequence_chain": sequence_ids,
-        "replay_status": (
-            "COMPLETE"
-            if not missing
-            else "INCOMPLETE"
-        )
+        "replay_status": replay_status,
     }
 
 if __name__ == "__main__":

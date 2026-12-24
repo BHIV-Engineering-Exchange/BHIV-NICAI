@@ -386,3 +386,141 @@ def test_v1_classify_svacs_and_rejects_unauthorised_source(monkeypatch):
     assert res_bad.json()["error_code"] == "UNAUTHORISED_SOURCE"
     assert res_bad.json()["availability_state"] == "UNAVAILABLE"
 
+
+# ---------------------------------------------------------------------------
+# D8 (Legacy Routes) & D14 (Trace Replay) Regression Tests
+# ---------------------------------------------------------------------------
+def test_d8_legacy_evaluate_rejected_payload_not_success():
+    res = client.post(
+        "/nicai/evaluate",
+        json=[
+            {
+                "signal_id": "D8_BAD",
+                "timestamp": "not-a-timestamp",
+                "latitude": 999,
+                "longitude": -500,
+                "feature_type": "temperature",
+                "value": 25.0,
+                "dataset_id": "DS_WEATHER",
+            }
+        ],
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "REJECTED"
+    assert body["results"][0]["status"] == "REJECT"
+
+
+def test_d8_legacy_evaluate_partial_batch_status():
+    res = client.post(
+        "/nicai/evaluate",
+        json=[
+            {
+                "signal_id": "D8_OK",
+                "trace_id": "TRACE_D8_PARTIAL_OK",
+                "timestamp": _recent_iso(5),
+                "latitude": 19.07,
+                "longitude": 72.87,
+                "feature_type": "temperature",
+                "value": 30.0,
+                "dataset_id": "DS_WEATHER",
+            },
+            {
+                "signal_id": "D8_BAD",
+                "timestamp": "invalid-ts",
+                "latitude": 19.07,
+                "longitude": 72.87,
+                "feature_type": "temperature",
+                "value": 30.0,
+                "dataset_id": "DS_WEATHER",
+            },
+        ],
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "PARTIAL"
+
+
+def test_d8_legacy_action_validates_required_fields():
+    res_bad = client.post("/action", json={})
+    assert res_bad.status_code == 400
+
+    res_ok = client.post(
+        "/action",
+        json={"trace_id": "TRACE_ACT_1", "action_type": "NOTIFY", "risk_level": "MEDIUM"},
+    )
+    assert res_ok.status_code == 200
+    assert res_ok.json()["status"] == "SUCCESS"
+
+
+def test_d14_v1_weather_trace_persistence_and_readonly_replay():
+    import uuid
+
+    unique_trace = f"TRACE_D14_V1_{uuid.uuid4().hex[:8]}"
+    eval_res = client.post(
+        "/v1/nicai/weather/evaluate",
+        json={
+            "trace_id": unique_trace,
+            "geographic_id": "MMR-THANE-CREEK-01",
+            "latitude": 19.15,
+            "longitude": 72.98,
+            "value": 31.0,
+            "source": "Open-Meteo",
+            "observation_time": _recent_iso(4),
+        },
+    )
+    assert eval_res.status_code == 200
+
+    r1 = client.get(f"/v1/nicai/trace/{unique_trace}")
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["api_version"] == "v1"
+    assert b1["read_only"] is True
+    assert b1["replay"]["found_stages"] == ["VALIDATION", "ANALYSIS"]
+    assert b1["replay"]["sequence_chain"] == [1, 2]
+    assert b1["replay"]["ordered_replay"] is True
+    assert b1["replay"]["replay_status"] == "PARTIAL"
+
+    # Calling replay a second time must be strictly read-only (no duplicate entries)
+    r2 = client.get(f"/trace/{unique_trace}")
+    assert r2.status_code == 200
+    assert r2.json()["entries_count"] == 2
+
+
+def test_d14_legacy_evaluate_trace_persistence_and_replay():
+    import uuid
+
+    unique_trace = f"TRACE_D14_LEG_{uuid.uuid4().hex[:8]}"
+    eval_res = client.post(
+        "/nicai/evaluate",
+        json=[
+            {
+                "signal_id": "SIG_D14_LEG",
+                "trace_id": unique_trace,
+                "timestamp": _recent_iso(3),
+                "latitude": 19.07,
+                "longitude": 72.87,
+                "feature_type": "temperature",
+                "value": 29.0,
+                "dataset_id": "DS_WEATHER",
+            }
+        ],
+    )
+    assert eval_res.status_code == 200
+    replay_res = client.get(f"/trace/{unique_trace}")
+    assert replay_res.status_code == 200
+    body = replay_res.json()
+    assert body["read_only"] is True
+    assert body["found_stages"] == ["VALIDATION", "ANALYSIS", "PATTERN"]
+    assert body["sequence_chain"] == [1, 2, 3]
+    assert body["ordered_replay"] is True
+
+
+def test_d14_unknown_trace_id_returns_404():
+    res_legacy = client.get("/trace/TRACE_DOES_NOT_EXIST_999")
+    assert res_legacy.status_code == 404
+    assert res_legacy.json()["replay_status"] == "NOT_FOUND"
+
+    res_v1 = client.get("/v1/nicai/trace/TRACE_DOES_NOT_EXIST_999")
+    assert res_v1.status_code == 404
+    assert res_v1.json()["error_code"] == "TRACE_NOT_FOUND"
+

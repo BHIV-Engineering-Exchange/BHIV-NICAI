@@ -4,10 +4,10 @@ from contract_validator import validate_contract
 from action_router import route_action
 from tantra_participation import emit_tantra_participation
 from ttg_simulation import emit_ttg_consume
-from replay_engine import verify_replay
+from replay_engine import record_trace_stage, verify_replay
 
 from fastapi import FastAPI, Body
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from datetime import datetime, timezone
 import json
 import os
@@ -110,19 +110,26 @@ def ready():
 @app.get("/trace/{trace_id}")
 def replay_trace(trace_id: str):
     """
-    Replay verification endpoint.
-    Returns replay summary for a given trace ID.
+    Strictly read-only replay verification endpoint.
+    Returns replay summary for a given trace ID, or 404 when not found.
     """
     try:
-        result = verify_replay(trace_id)
+        cleaned_id = (trace_id or "").strip()
+        if not cleaned_id:
+            return JSONResponse(
+                status_code=400,
+                content={"status": "ERROR", "trace_id": trace_id, "reason": "Missing trace_id"},
+            )
+        result = verify_replay(cleaned_id)
+        if result.get("replay_status") == "NOT_FOUND":
+            return JSONResponse(status_code=404, content=result)
         return result
 
     except Exception as e:
-        return {
-            "status": "ERROR",
-            "trace_id": trace_id,
-            "reason": str(e)
-        }
+        return JSONResponse(
+            status_code=500,
+            content={"status": "ERROR", "trace_id": trace_id, "reason": str(e)},
+        )
 
 # =========================================================
 # 🔥 FIXED PIPELINE API (ONLY THIS PART CHANGED)
@@ -144,12 +151,13 @@ def evaluate(signals: list = Body(...)):
 
             # ---------------- VALIDATION ----------------
             validation = validate_signal(signal)
+            trace_id = validation.get("trace_id")
+            record_trace_stage("validation_logs.json", "VALIDATION", trace_id, 1, validation)
 
             if validation.get("status") == "REJECT":
                 results.append(validation)
                 continue
 
-            trace_id = validation.get("trace_id")
             signal["trace_id"] = trace_id
 
             # ---------------- FIX: DEFINE ANALYSIS ----------------
@@ -157,12 +165,15 @@ def evaluate(signals: list = Body(...)):
                 analysis = analyze_signal(signal)
             except Exception:
                 analysis = {
+                    "trace_id": trace_id,
                     "risk_level": "LOW",
                     "anomaly_score": 0.0,
                     "confidence": 0.0,
                     "anomaly_type": "UNKNOWN",
                     "explanation": "fallback analysis"
                 }
+
+            record_trace_stage("anomaly_logs.json", "ANALYSIS", trace_id, 2, analysis)
 
             combined = {
                 "signal_id": signal.get("signal_id"),
@@ -181,9 +192,18 @@ def evaluate(signals: list = Body(...)):
             })
 
         pattern = analyze_patterns(processed)
+        for item in processed:
+            record_trace_stage("pattern_logs.json", "PATTERN", item.get("trace_id"), 3, pattern)
+
+        if not results or not processed:
+            overall_status = "REJECTED"
+        elif len(processed) < len(results):
+            overall_status = "PARTIAL"
+        else:
+            overall_status = "SUCCESS"
 
         return {
-            "status": "SUCCESS",
+            "status": overall_status,
             "results": results,
             "pattern": pattern
         }
@@ -344,7 +364,13 @@ def trigger_action(data: dict):
 
     try:
         if not isinstance(data, dict):
-            return error_response("Invalid input")
+            return JSONResponse(status_code=400, content=error_response("Invalid input"))
+
+        if not str(data.get("trace_id") or "").strip() or not str(data.get("action_type") or "").strip():
+            return JSONResponse(
+                status_code=400,
+                content=error_response("trace_id and action_type are required"),
+            )
 
         risk = data.get("risk_level", "LOW")
 
@@ -451,6 +477,8 @@ def run_pipeline():
     ttg = emit_ttg_consume(tantra)
 
     return {
+        "status": "DEMO_ONLY",
+        "legacy_demo": True,
         "cluster_result": cluster_result,
         "contract_result": contract_result,
         "action": action,

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from replay_engine import record_trace_stage, verify_replay
 from sanskar_engine import analyze_signal
 from validator import validate_signal
 
@@ -411,8 +412,10 @@ def evaluate_weather_v1(
     }
 
     validation = validate_signal(signal)
+    record_trace_stage("validation_logs.json", "VALIDATION", trace_id, 1, validation)
     intelligence = analyze_signal(signal)
     intelligence["trace_id"] = trace_id
+    record_trace_stage("anomaly_logs.json", "ANALYSIS", trace_id, 2, intelligence)
 
     availability_state = "STALE" if freshness["is_stale"] else "LIVE"
     provenance = _build_provenance(
@@ -525,6 +528,7 @@ def classify_v1(
 
     try:
         validation_result = validate_signal(signal)
+        record_trace_stage("validation_logs.json", "VALIDATION", trace_id, 1, validation_result)
         intelligence = analyze_signal(signal)
         if intelligence.get("status") == "ERROR":
             return _error_json(
@@ -535,6 +539,7 @@ def classify_v1(
             )
         intelligence["trace_id"] = trace_id
         intelligence["validation_status"] = validation_result["status"]
+        record_trace_stage("anomaly_logs.json", "ANALYSIS", trace_id, 2, intelligence)
     except Exception as exc:
         return _error_json(500, "CLASSIFICATION_FAILED", str(exc), trace_id)
 
@@ -566,4 +571,37 @@ def classify_v1(
             "intelligence_event": intelligence,
         },
         "provenance": provenance,
+    }
+
+
+@v1_router.get("/trace/{trace_id}")
+def replay_trace_v1(
+    trace_id: str,
+    auth_error: Optional[JSONResponse] = Depends(verify_auth_boundary),
+):
+    """Strictly read-only trace replay verification for /v1 requests."""
+    if auth_error is not None:
+        return auth_error
+
+    cleaned_id = (trace_id or "").strip()
+    if not cleaned_id or cleaned_id.lower() in {"unknown", "null", "none", "n/a"}:
+        return _error_json(400, "INVALID_TRACE_ID", "Missing or invalid trace_id.", "TRACE_INVALID")
+
+    replay = verify_replay(cleaned_id)
+    if replay.get("replay_status") == "NOT_FOUND":
+        return _error_json(
+            404,
+            "TRACE_NOT_FOUND",
+            f"No trace entries found for trace_id '{cleaned_id}'.",
+            cleaned_id,
+            extra={"replay": replay},
+        )
+
+    return {
+        "api_version": "v1",
+        "status": "SUCCESS",
+        "trace_id": cleaned_id,
+        "read_only": True,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "replay": replay,
     }
